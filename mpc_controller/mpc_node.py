@@ -6,7 +6,8 @@ import yaml
 import math
 
 from . import globals
-
+import time
+from std_msgs.msg import Float64MultiArray
 
 from ackermann_msgs.msg import AckermannDriveStamped
 from geometry_msgs.msg import Point
@@ -43,6 +44,11 @@ class MPCNode(Node):
         self.latest_odom_time = None
         self.latest_odom_dt = None
         self.mpc_period = 0.025
+        self.last_callback_start = None
+        self.world_to_odom = None
+        self.mpc_period = 0.025
+        self.max_speed = 1.0  # m/s, used for the speed profile and the command clip
+        self.min_speed = 0.4  # m/s, used for the speed profile and the command clip
 
         self.load_from_yaml()
         self.tf_buffer = Buffer()
@@ -66,6 +72,8 @@ class MPCNode(Node):
             "/debug/waypoints",
             marker_qos,
         )
+
+        self.timing_pub = self.create_publisher(Float64MultiArray, "/mpc/timing", 10)
 
         self.environment_setup()
         self.MPC_Problem_setup()
@@ -98,9 +106,10 @@ class MPCNode(Node):
         """Update the vehicle state self.x0 = [x, y, psi, v, 0] in the World frame.
 
         Triggered by every /odom message:
-          - pose (x, y, psi) from TF World -> base_link (same source as Foxglove)
-          - speed v from the odometry message (forward speed in the car frame)
-          - dt between two odometry messages, for the distance update of the MPC
+        - pose (x, y, psi) from the odometry message (odom frame, fresh from physics),
+            transformed into World with the fixed transform World -> odom (start pose)
+        - speed v from the odometry message (forward speed in the car frame)
+        - dt between two odometry messages
         """
         current_time = Time.from_msg(msg.header.stamp)
 
@@ -109,49 +118,66 @@ class MPCNode(Node):
             return
 
         dt_odom = (current_time - self.last_odom_time_stamp).nanoseconds / 1e9
-
         self.last_odom_time_stamp = current_time
 
-        # car pose in World from TF: World -> odom (start pose, published by Isaac)
-        # combined with odom -> base_link (odometry). Same source as Foxglove, so the
-        # MPC and the display always agree. Time() = latest available transform.
-        try:
-            tf = self.tf_buffer.lookup_transform("World", "base_link", Time())
-        except Exception as error:
-            self.get_logger().warn(
-                f"no TF World -> base_link yet: {error}", throttle_duration_sec=2.0
+        # World -> odom is the start pose and never changes, so it is read from TF
+        # only once and then kept
+        if self.world_to_odom is None:
+            try:
+                tf = self.tf_buffer.lookup_transform("World", "odom", Time())
+            except Exception as error:
+                self.get_logger().warn(
+                    f"no TF World -> odom yet: {error}", throttle_duration_sec=2.0
+                )
+                return
+            self.world_to_odom = (
+                tf.transform.translation.x,
+                tf.transform.translation.y,
+                self.yaw_from_quaternion(tf.transform.rotation),
             )
-            return
+            self.get_logger().info(
+                f"World -> odom: x={self.world_to_odom[0]:.3f} "
+                f"y={self.world_to_odom[1]:.3f} yaw={self.world_to_odom[2]:.3f}"
+            )
 
-        x_map = tf.transform.translation.x
-        y_map = tf.transform.translation.y
+        odom_x, odom_y, odom_yaw = self.world_to_odom
 
-        # based on https://www.vcalc.com/wiki/quaternion-to-roll-pitch-yaw
-        # convert a quaternion into yaw
-        q = tf.transform.rotation
-        siny_cosp = 2.0 * (q.w * q.z + q.x * q.y)
-        cosy_cosp = 1.0 - 2.0 * (q.y**2 + q.z**2)
-        psi_map = math.atan2(siny_cosp, cosy_cosp)
+        # car pose in the odom frame (from the odometry message)
+        x_odom = msg.pose.pose.position.x
+        y_odom = msg.pose.pose.position.y
+        psi_odom = self.yaw_from_quaternion(msg.pose.pose.orientation)
+
+        # transform the pose from odom into World: rotate by the odom yaw, then shift
+        cos_yaw = math.cos(odom_yaw)
+        sin_yaw = math.sin(odom_yaw)
+        x_map = odom_x + cos_yaw * x_odom - sin_yaw * y_odom
+        y_map = odom_y + sin_yaw * x_odom + cos_yaw * y_odom
+
+        # add the angles and wrap the result to [-pi, pi]
+        psi_sum = odom_yaw + psi_odom
+        psi_map = math.atan2(math.sin(psi_sum), math.cos(psi_sum))
 
         # forward speed in the car frame (from the odometry message)
         velocity = msg.twist.twist.linear.x
 
-        self.x0 = np.array(
-            [
-                x_map,
-                y_map,
-                psi_map,
-                velocity,
-                0.0,
-            ]
-        )
+        self.x0 = np.array([x_map, y_map, psi_map, velocity, 0.0])
 
         self.latest_odom_dt = dt_odom
         self.latest_odom_time = self.get_clock().now()
 
+    def yaw_from_quaternion(self, q):
+        """Return the yaw angle of a quaternion.
+
+        based on https://www.vcalc.com/wiki/quaternion-to-roll-pitch-yaw
+        """
+        siny_cosp = 2.0 * (q.w * q.z + q.x * q.y)
+        cosy_cosp = 1.0 - 2.0 * (q.y**2 + q.z**2)
+        return math.atan2(siny_cosp, cosy_cosp)
+
     def load_from_yaml(self):
         with open(
-            "athena-simulation-isaac-sim/src/mpc_controller/config/waypoints-stage-2-track.yaml",
+            # "athena-simulation-isaac-sim/src/mpc_controller/config/waypoints-stage-2-track.yaml",
+            "athena-simulation-isaac-sim/src/mpc_controller/config/waypoints-stage-2-peanut-shaped.yaml",
             "r",
         ) as stream:
             data = yaml.full_load(stream)
@@ -253,7 +279,7 @@ class MPCNode(Node):
             "a_min": a_min,
             "a_max": a_max,
             "v_min": 0.1,
-            "v_max": 1.0,
+            "v_max": self.max_speed,
             "ay_max": ay_max,
         }
 
@@ -316,7 +342,23 @@ class MPCNode(Node):
         globals.s = sum_length[closest_wp_id]
 
         # 3. pass the vehicle state, as before
+        callback_start = time.perf_counter()
+
+        # time since the previous callback: shows if the timer falls behind
+        # period_ms shows the time between two callbacks
+        # solve_ms shows the time it took to solve the MPC problem
+        if self.last_callback_start is None:
+            period_ms = 0.0
+        else:
+            period_ms = (callback_start - self.last_callback_start) * 1000.0
+        self.last_callback_start = callback_start
+
         u, current_x, current_y = self.controller.get_control(self.x0)
+        solve_ms = (time.perf_counter() - callback_start) * 1000.0
+
+        timing_msg = Float64MultiArray()
+        timing_msg.data = [solve_ms, period_ms]
+        self.timing_pub.publish(timing_msg)
 
         self.publish_current_waypoint(
             current_x,
@@ -330,23 +372,17 @@ class MPCNode(Node):
 
         target_velocity = float(self.x0[3]) + acc * self.mpc_period
 
-        target_velocity = np.clip(
-            target_velocity,
-            0.0,
-            1.0,
+        target_velocity = float(
+            np.clip(target_velocity, self.min_speed, self.max_speed)
         )
 
         ackermann_msg = AckermannDriveStamped()
         ackermann_msg.header.stamp = self.get_clock().now().to_msg()
         ackermann_msg.drive.speed = float(target_velocity)
-        ackermann_msg.drive.acceleration = acc
+        ackermann_msg.drive.acceleration = 0.0  # not set because is already done in the mpc controller, based on physical limits of the car
         ackermann_msg.drive.steering_angle = delta
 
         self.ackermann_pub.publish(ackermann_msg)
-
-        self.get_logger().info(
-            f"psi car: {self.x0[2]:.2f}  psi ref: {self.controller.vehicle.current_waypoint.psi:.2f}"
-        )
 
 
 def main():

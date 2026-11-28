@@ -14,10 +14,10 @@ class MPC:
         self.vehicle = vehicle
         self.model = vehicle.model
 
-        self.horizon = 20
+        self.horizon = 12
         globals.horizon = self.horizon
 
-        self.mpc_Ts = 0.05
+        self.mpc_Ts = 0.08
 
         self.current_prediction = None
 
@@ -55,7 +55,7 @@ class MPC:
 
         v_plan = self.vehicle.current_waypoint.v_ref
         if v_plan is None:
-            v_plan = 0.3
+            v_plan = 0.5
 
         for k in range(self.horizon + 1):
             # Zeitpunkt dieses MPC-Schritts
@@ -80,7 +80,7 @@ class MPC:
 
         return self.tvp_template
 
-    def constraints_setup(self, vel_bound=[0.1, 2.0], reset=False):
+    def constraints_setup(self, vel_bound=[0.1, 1.0], reset=False):
 
         # states constraints
         self.mpc.bounds["lower", "_x", "pos_x"] = -np.inf
