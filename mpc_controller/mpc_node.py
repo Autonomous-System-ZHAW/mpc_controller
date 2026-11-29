@@ -46,7 +46,6 @@ class MPCNode(Node):
         self.mpc_period = 0.025
         self.last_callback_start = None
         self.world_to_odom = None
-        self.mpc_period = 0.025
         self.max_speed = 1.0  # m/s, used for the speed profile and the command clip
         self.min_speed = 0.4  # m/s, used for the speed profile and the command clip
 
@@ -86,7 +85,7 @@ class MPCNode(Node):
 
         self.odom_sub = self.create_subscription(
             Odometry,
-            "/odom",
+            "/localization/odom",
             self.vehicle_state_callback,
             qos_profile_sensor_data,
         )
