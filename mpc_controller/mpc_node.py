@@ -159,7 +159,7 @@ class MPCNode(Node):
         # forward speed in the car frame (from the odometry message)
         velocity = msg.twist.twist.linear.x
 
-        self.x0 = np.array([x_map, y_map, psi_map, velocity, 0.0])
+        self.x0 = np.array([x_map, y_map, psi_map, velocity])
 
         self.latest_odom_dt = dt_odom
         self.latest_odom_time = self.get_clock().now()
@@ -265,7 +265,7 @@ class MPCNode(Node):
             length=0.26,
             width=0.17,
             reference_path=self.reference_path,
-            # Ts=0.05,
+            Ts=0.08,
         )
         self.vehicle.model_setup()
 
@@ -331,6 +331,16 @@ class MPCNode(Node):
         if self.x0 is None:
             return
 
+        # t0: start of the callback, before the waypoint search
+        t0 = time.perf_counter()
+
+        # period_ms: time between two callbacks (shows if the timer falls behind)
+        if self.last_callback_start is None:
+            period_ms = 0.0
+        else:
+            period_ms = (t0 - self.last_callback_start) * 1000.0
+        self.last_callback_start = t0
+
         # 1. which waypoint is the car closest to (index)
         closest_wp_id = self.find_closest_waypoint(self.x0[0], self.x0[1])
 
@@ -339,38 +349,18 @@ class MPCNode(Node):
             ([0.0], np.cumsum(self.vehicle.reference_path.segment_lengths))
         )
         globals.s = sum_length[closest_wp_id]
+        t1 = time.perf_counter()
 
-        # 3. pass the vehicle state, as before
-        callback_start = time.perf_counter()
-
-        # time since the previous callback: shows if the timer falls behind
-        # period_ms shows the time between two callbacks
-        # solve_ms shows the time it took to solve the MPC problem
-        if self.last_callback_start is None:
-            period_ms = 0.0
-        else:
-            period_ms = (callback_start - self.last_callback_start) * 1000.0
-        self.last_callback_start = callback_start
-
+        # 3. solve the MPC problem
         u, current_x, current_y = self.controller.get_control(self.x0)
-        solve_ms = (time.perf_counter() - callback_start) * 1000.0
+        t2 = time.perf_counter()
 
-        timing_msg = Float64MultiArray()
-        timing_msg.data = [solve_ms, period_ms]
-        self.timing_pub.publish(timing_msg)
-
-        self.publish_current_waypoint(
-            current_x,
-            current_y,
-        )
-
-        # self.controller.distance_update(self.x0, self.latest_odom_dt)
+        self.publish_current_waypoint(current_x, current_y)
 
         acc = float(u[0])
         delta = float(u[1])
 
         target_velocity = float(self.x0[3]) + acc * self.mpc_period
-
         target_velocity = float(
             np.clip(target_velocity, self.min_speed, self.max_speed)
         )
@@ -378,10 +368,18 @@ class MPCNode(Node):
         ackermann_msg = AckermannDriveStamped()
         ackermann_msg.header.stamp = self.get_clock().now().to_msg()
         ackermann_msg.drive.speed = float(target_velocity)
-        ackermann_msg.drive.acceleration = 0.0  # not set because is already done in the mpc controller, based on physical limits of the car
+        ackermann_msg.drive.acceleration = 0.0
         ackermann_msg.drive.steering_angle = delta
-
         self.ackermann_pub.publish(ackermann_msg)
+        t3 = time.perf_counter()
+
+        # timing: [solve_ms, period_ms, search_ms, rest_ms], published last
+        search_ms = (t1 - t0) * 1000.0
+        solve_ms = (t2 - t1) * 1000.0
+        rest_ms = (t3 - t2) * 1000.0
+        timing_msg = Float64MultiArray()
+        timing_msg.data = [solve_ms, period_ms, search_ms, rest_ms]
+        self.timing_pub.publish(timing_msg)
 
 
 def main():

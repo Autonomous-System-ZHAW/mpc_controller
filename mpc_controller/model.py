@@ -11,7 +11,7 @@ sys.path.append("../../")
 
 
 class simple_bycicle_model:
-    def __init__(self, reference_path, length, width):
+    def __init__(self, reference_path, length, width, Ts):
 
         # car paramters
         self.length = length
@@ -26,11 +26,11 @@ class simple_bycicle_model:
         self.current_waypoint = self.reference_path.waypoints[self.wp_id]
 
         # model
-        # self.Ts = Ts
+        self.Ts = Ts
 
     def model_setup(self):
 
-        model_type = "continuous"  # either 'discrete' or 'continuous'
+        model_type = "discrete"  # either 'discrete' or 'continuous'
         self.model = do_mpc.model.Model(model_type)
 
         # States struct (optimization variables):
@@ -39,7 +39,7 @@ class simple_bycicle_model:
         psi = self.model.set_variable(var_type="_x", var_name="psi")
         vel = self.model.set_variable(var_type="_x", var_name="vel")
         # lateral (orthogonal) distance from vehicle position to reference path
-        e_y = self.model.set_variable(var_type="_x", var_name="e_y")
+        # e_y = self.model.set_variable(var_type="_x", var_name="e_y")
 
         # Input struct (optimization variables):
         acc = self.model.set_variable(var_type="_u", var_name="acc")
@@ -62,13 +62,15 @@ class simple_bycicle_model:
         # introduce expression psi difference for monitoring
         self.model.set_expression("psi_diff", psi_diff)
 
-        self.model.set_rhs("pos_x", vel * np.cos(psi))
-        self.model.set_rhs("pos_y", vel * np.sin(psi))
+        self.model.set_rhs("pos_x", pos_x + self.Ts * vel * np.cos(psi))
+        self.model.set_rhs("pos_y", pos_y + self.Ts * vel * np.sin(psi))
+        self.model.set_rhs("psi", psi + self.Ts * vel * np.sin(delta) / self.length)
+        self.model.set_rhs("vel", vel + self.Ts * acc)
         # going with exact value: np.sin(delta) instead of just delta
-        self.model.set_rhs("psi", vel * np.sin(delta) / self.length)
-        self.model.set_rhs("vel", acc)
+        # self.model.set_rhs("psi", vel * np.sin(delta) / self.length)
+        # self.model.set_rhs("vel", acc)
         # same as top but with the diff of psi
-        self.model.set_rhs("e_y", vel * np.sin(psi_diff))
+        # self.model.set_rhs("e_y", vel * np.sin(psi_diff))
 
         self.model.setup()
 

@@ -17,7 +17,7 @@ class MPC:
         self.horizon = 12
         globals.horizon = self.horizon
 
-        self.mpc_Ts = 0.08
+        self.mpc_Ts = self.vehicle.Ts  # 0.08
 
         self.current_prediction = None
 
@@ -27,6 +27,9 @@ class MPC:
         nlpsol_opts = {
             "ipopt.print_level": 0,
             "print_time": 0,
+            "ipopt.max_iter": 30,  # borderline for convergence, but can be increased if needed
+            "ipopt.tol": 1e-4,  # tolerance for convergence -> lower tolerance means more accurate solution but slower convergence
+            "ipopt.warm_start_init_point": "yes",  # warm start the optimization with the previous solution
         }
 
         self.mpc.set_param(nlpsol_opts=nlpsol_opts)
@@ -35,8 +38,8 @@ class MPC:
             "n_robust": 0,
             "n_horizon": self.horizon,
             "t_step": self.mpc_Ts,
-            "state_discretization": "collocation",
-            "store_full_solution": True,
+            # "state_discretization": "collocation",
+            "store_full_solution": False,
         }
         self.mpc.set_param(**setup_mpc)
 
@@ -91,8 +94,8 @@ class MPC:
         self.mpc.bounds["upper", "_x", "psi"] = 2 * np.pi
         self.mpc.bounds["lower", "_x", "vel"] = vel_bound[0]
         self.mpc.bounds["upper", "_x", "vel"] = vel_bound[1]
-        self.mpc.bounds["lower", "_x", "e_y"] = -1.0
-        self.mpc.bounds["upper", "_x", "e_y"] = 1.0
+        # self.mpc.bounds["lower", "_x", "e_y"] = -1.0
+        # self.mpc.bounds["upper", "_x", "e_y"] = 1.0
 
         # input constraints
         self.mpc.bounds["lower", "_u", "acc"] = -0.5
@@ -133,6 +136,7 @@ class MPC:
 
         # solve optization problem
         u0 = self.mpc.make_step(x0)
+        self.mpc.reset_history()
 
         return np.array([u0[0], u0[1]]), current_x, current_y
 
