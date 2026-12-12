@@ -28,6 +28,8 @@ from geometry_msgs.msg import Point, TransformStamped
 from tf2_ros import TransformBroadcaster
 from rclpy.time import Time
 from tf2_ros import Buffer, TransformListener
+import os
+from ament_index_python.packages import get_package_share_directory
 
 
 class MPCNode(Node):
@@ -174,11 +176,14 @@ class MPCNode(Node):
         return math.atan2(siny_cosp, cosy_cosp)
 
     def load_from_yaml(self):
-        with open(
-            # "athena-simulation-isaac-sim/src/mpc_controller/config/waypoints-stage-2-track.yaml",
-            "athena-simulation-isaac-sim/src/mpc_controller/config/waypoints-stage-2-peanut-shaped.yaml",
-            "r",
-        ) as stream:
+        # waypoint files are installed with the package (setup.py data_files -> share/mpc_controller/config)
+        config_dir = os.path.join(
+            get_package_share_directory("mpc_controller"), "config"
+        )
+        # waypoint_file = os.path.join(config_dir, "waypoints-stage-2-track.yaml")
+        waypoint_file = os.path.join(config_dir, "waypoints-stage-2-peanut-shaped.yaml")
+
+        with open(waypoint_file, "r") as stream:
             data = yaml.full_load(stream)
             self.waypoints = data["waypoints"]  # -> list of [x, y] pairs
 
