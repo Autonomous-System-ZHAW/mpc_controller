@@ -14,7 +14,7 @@ class MPC:
         self.vehicle = vehicle
         self.model = vehicle.model
 
-        self.horizon = 12
+        self.horizon = 15
         globals.horizon = self.horizon
 
         self.mpc_Ts = self.vehicle.Ts  # 0.08
@@ -22,6 +22,8 @@ class MPC:
         self.current_prediction = None
 
         self.mpc = do_mpc.controller.MPC(self.model)
+
+        self.current_vel = 0.0
 
         # disable to output!
         nlpsol_opts = {
@@ -60,14 +62,12 @@ class MPC:
         if v_plan is None:
             v_plan = 0.5
 
+        acc_max = 0.5  # same as the upper acc bound in constraints_setup
+        v_k = min(self.current_vel, v_plan)  # start from the measured speed
+        distance_ahead = 0.0
+
         for k in range(self.horizon + 1):
-            # Zeitpunkt dieses MPC-Schritts
-            future_time = k * self.mpc_Ts
-
-            # Erwartete Strecke bis zu diesem Zeitpunkt
-            distance_ahead = v_plan * future_time
-
-            # Strecke in Wegpunktindex umrechnen
+            # distance the car can really cover until step k -> waypoint index
             waypoint_offset = int(round(distance_ahead / path_resolution))
 
             current_waypoint = self.vehicle.reference_path.get_waypoint(
@@ -80,6 +80,10 @@ class MPC:
             self.tvp_template["_tvp", k, "vel_ref"] = (
                 current_waypoint.v_ref if current_waypoint.v_ref is not None else v_plan
             )
+
+            # advance one step: drive with v_k, then speed up towards v_plan
+            distance_ahead += v_k * self.mpc_Ts
+            v_k = min(v_k + acc_max * self.mpc_Ts, v_plan)
 
         return self.tvp_template
 
@@ -134,6 +138,8 @@ class MPC:
         # print(f"current waypoint x", self.vehicle.current_waypoint.x)
         # print(f"current waypoint x", self.vehicle.current_waypoint.y)
 
+        self.current_vel = float(x0[3])  # current velocity
+
         # solve optization problem
         u0 = self.mpc.make_step(x0)
         self.mpc.reset_history()
@@ -160,4 +166,6 @@ class MPC:
         )
 
         self.mpc.set_objective(mterm=mterm, lterm=lterm)
-        # self.mpc.set_rterm(acc=0.01, delta=0.01)
+        self.mpc.set_rterm(
+            acc=0.01, delta=0.75
+        )  # acc and delta are the control inputs, and we want to penalize large changes in these inputs to ensure smooth control actions.
